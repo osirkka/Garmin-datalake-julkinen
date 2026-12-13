@@ -1,0 +1,33 @@
+CREATE TABLE IF NOT EXISTS `{project}.{processed}.garmin_daily`
+(
+  calendar_date DATE,
+  total_steps INT64,
+  total_distance_m INT64,
+  total_kcal FLOAT64,
+  active_kcal FLOAT64,
+  bmr_kcal FLOAT64,
+  resting_hr INT64,
+  min_hr INT64,
+  max_hr INT64,
+  avg_stress INT64,
+  max_stress INT64,
+  stress_rest_seconds INT64,
+  stress_low_seconds INT64,
+  stress_medium_seconds INT64,
+  stress_high_seconds INT64,
+  body_battery_charged INT64,
+  body_battery_drained INT64,
+  body_battery_highest INT64,
+  body_battery_lowest INT64,
+  spo2_avg FLOAT64,
+  spo2_lowest INT64,
+  avg_waking_respiration FLOAT64,
+  highly_active_seconds INT64,
+  active_seconds INT64,
+  hrv FLOAT64,
+  hrv_baseline_upper FLOAT64,
+  hrv_baseline_lower FLOAT64,
+  hrv_status STRING,
+  skin_temp_c FLOAT64
+)
+OPTIONS(description="Päivittäiset wellness-mittarit Garminista.");

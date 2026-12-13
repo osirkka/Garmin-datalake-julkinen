@@ -17,6 +17,8 @@ Kulut: käytännössä 0 € (BigQueryn, Cloud Runin ja ajastuksen ilmaiskiinti�
 ## Asennus (n. 30–45 min)
 
 ### 1. Ennen aloitusta
+Selkeämpi vaiheittainen ohje: **[VALMISTELU.md](VALMISTELU.md)** (tee etukäteen, n. 20–30 min).
+
 - **Google Cloud -projekti**: [console.cloud.google.com](https://console.cloud.google.com) → uusi projekti →
   laskutus käyttöön (maksukortti) → **Billing → Budgets & alerts → budjetti 5 €/kk** sähköpostihälytyksellä.
 - **Garmin API -avain**: Garmin Connect (selain) → Asetukset → **Oma API-avain** → Luo avain → hyväksy ehdot →

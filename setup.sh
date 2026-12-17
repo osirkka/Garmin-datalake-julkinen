@@ -13,12 +13,30 @@ SECRET="garmin-api-key"
 SA_NAME="garmin-sync"
 SA="$SA_NAME@$PROJECT.iam.gserviceaccount.com"
 
+# Garmin-avaimen testi: hakee kulkuluvan (avain menee curlille syötteenä, ei komentoriville)
+key_ok() {
+  local st
+  st="$(printf 'Authorization: ApiKey %s\n' "$1" | curl -s -o /dev/null -w '%{http_code}' -X POST -H @- -H 'Accept: */*' \
+    https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token || true)"
+  [ "$st" = "200" ] && { echo "✓ Garmin hyväksyi avaimen"; return 0; }
+  echo "✗ Garmin ei hyväksynyt avainta (HTTP $st). Kopioi avain uudelleen (tai luo uusi) ja liitä."; return 1
+}
+
 [ -n "$PROJECT" ] || { echo "Valitse projekti: gcloud config set project <projektin-tunnus>"; exit 1; }
 echo "== Projekti: $PROJECT"
 read -r -p "Jatketaanko tähän projektiin? (k/e) " ok
 case "$ok" in k|K|kyllä|Kyllä) ;; *) echo "Keskeytetty."; exit 1;; esac
 read -r -p "Kuinka monta vuotta historiaa haetaan? [2] " YEARS; YEARS="${YEARS:-2}"
 HISTORY_START="$(date -d "-$YEARS years" +%Y-%m-%d)"
+
+# Laskutus: projektiin liitetty tili ei riitä, sen pitää myös olla auki (suljettu tili → BILLING_DISABLED myöhemmin)
+BA="$(gcloud billing projects describe "$PROJECT" --format='value(billingAccountName)' 2>/dev/null || true)"
+if [ -z "$BA" ]; then
+  echo "✗ Projektiin ei ole liitetty laskutustiliä: Cloud Console → Billing → Link a billing account."; exit 1
+fi
+if [ "$(gcloud billing accounts describe "${BA#billingAccounts/}" --format='value(open)' 2>/dev/null | tr A-Z a-z || true)" = "false" ]; then
+  echo "✗ Laskutustili ${BA#billingAccounts/} on suljettu: Cloud Console → Billing → avaa tili uudelleen tai liitä toinen."; exit 1
+fi
 
 echo "== 1/8 Palvelut käyttöön (voi kestää minuutin)"
 gcloud services enable bigquery.googleapis.com run.googleapis.com cloudscheduler.googleapis.com \
@@ -59,7 +77,11 @@ if [ -n "$(gcloud secrets versions list "$SECRET" --project "$PROJECT" --filter=
   echo "Avain on jo tallessa (vaihto: bash update_key.sh)"
 else
   KEY=""
-  while [ -z "$KEY" ]; do read -r -s -p "Liitä avain (ei näy) ja paina Enter: " KEY; echo; done
+  while [ -z "$KEY" ]; do
+    read -r -s -p "Liitä avain (ei näy) ja paina Enter: " KEY; echo
+    KEY="$(printf '%s' "$KEY" | tr -d '[:space:]')"
+    [ -n "$KEY" ] && ! key_ok "$KEY" && KEY=""
+  done
   printf '%s' "$KEY" | gcloud secrets versions add "$SECRET" --data-file=- --project "$PROJECT" >/dev/null
   unset KEY
   echo "✓ avain tallennettu salaisuudeksi $SECRET"

@@ -55,6 +55,8 @@ SELECT DATE(activity_id) pv, sport, name, ARRAY_LENGTH(laps) kierroksia FROM pro
 | Garmin muistuttaa avaimen vanhenemisesta (kerran vuodessa) | Luo uusi avain Garmin Connectissa → Cloud Shell: `cd garmin-datalake && bash update_key.sh` |
 | Päivitys tähän ohjelmaan | Cloud Shell: `cd garmin-datalake && git pull && bash setup.sh` |
 | Kynnysarvot muuttuvat | BigQuery: `INSERT INTO raw.zone_thresholds_history (effective_from, run_lt_pace_sec, bike_ftp) VALUES ('2027-03-01', 300, 250)` (muutospäivästä eteenpäin) |
+| Asennus: `BILLING_DISABLED` tai "laskutustili on suljettu" | Cloud Console → Billing: tilin pitää olla auki (päättynyt kokeilu → päivitä maksulliseksi) ja liitetty projektiin; sitten `bash setup.sh` uudelleen |
+| Asennus: "Garmin ei hyväksynyt avainta (HTTP 401)" | Kopioi avain uudelleen kokonaisena tai luo uusi (uusi avain mitätöi vanhan) |
 | Synkka ei näytä toimivan | Cloud Console → Cloud Run → Jobs → garmin-sync → Logs (viimeisin ajo) |
 | Synkka pois | Cloud Console → Cloud Scheduler → garmin-sync → Pause; avaimen voi poistaa Garmin Connectissa |
 

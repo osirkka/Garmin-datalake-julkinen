@@ -165,3 +165,45 @@ SELECT a.garmin_activity_id, a.activity_date, a.moving_duration_s, a.n_points,
   CURRENT_TIMESTAMP() AS computed_at
 FROM agg a LEFT JOIN thresholds t ON a.activity_date >= t.effective_from AND a.activity_date < t.effective_to
 """
+
+
+# ---------------------------------------------------------------- lisädata (20.12.2026)
+EXTRAS = lambda: t(PROCESSED, "garmin_daily_extras")   # noqa: E731
+WEIGHT = lambda: t(PROCESSED, "garmin_weight")         # noqa: E731
+API_JSON = lambda: t(RAW, "garmin_api_json")           # noqa: E731
+
+
+def merge_fill_by_date(bq, table: str, rows: List[dict]):
+    """Kuten merge_by_date, mutta tyhjä uusi arvo ei pyyhi vanhaa (eri lähteistä tulevat sarakkeet samalle riville)."""
+    if not rows:
+        return
+    tmp = f"{table}__tmp_{uuid.uuid4().hex[:10]}"
+    try:
+        schema = bq.get_table(table).schema
+        bq.load_table_from_json(rows, tmp, job_config=bigquery.LoadJobConfig(
+            schema=schema, write_disposition="WRITE_TRUNCATE")).result()
+        cols = [f.name for f in schema]
+        upd = ", ".join(f"T.`{c}` = COALESCE(S.`{c}`, T.`{c}`)" for c in cols if c != "calendar_date")
+        ins = ", ".join(f"`{c}`" for c in cols)
+        vals = ", ".join(f"S.`{c}`" for c in cols)
+        bq.query(f"""MERGE `{table}` T USING `{tmp}` S ON T.calendar_date = S.calendar_date
+                     WHEN MATCHED THEN UPDATE SET {upd}
+                     WHEN NOT MATCHED THEN INSERT ({ins}) VALUES ({vals})""").result()
+    finally:
+        bq.delete_table(tmp, not_found_ok=True)
+
+
+def replace_json(bq, rows: List[dict]):
+    """Raakavastaukset: uusi vastaus korvaa saman rajapinnan rivit, jotka ovat kokonaan sen aikavälin sisällä
+    (sama päivä tai historiaerä, joka kattaa aiemmat päiväkohtaiset rivit) → ei päällekkäisiä rivejä."""
+    if not rows:
+        return
+    keys = sorted({f"{r['endpoint']}|{r['start_date']}|{r['end_date']}" for r in rows})
+    bq.query(f"""DELETE FROM `{API_JSON()}` T WHERE EXISTS (
+                   SELECT 1 FROM UNNEST(@k) k
+                   WHERE T.endpoint = SPLIT(k, '|')[OFFSET(0)]
+                     AND T.start_date >= DATE(SPLIT(k, '|')[OFFSET(1)])
+                     AND T.end_date <= DATE(SPLIT(k, '|')[OFFSET(2)]))""",
+             job_config=bigquery.QueryJobConfig(query_parameters=[
+                 bigquery.ArrayQueryParameter("k", "STRING", keys)])).result()
+    load(bq, API_JSON(), rows)

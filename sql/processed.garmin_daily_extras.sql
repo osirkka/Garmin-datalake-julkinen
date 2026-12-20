@@ -40,4 +40,4 @@ CREATE TABLE IF NOT EXISTS `{project}.{processed}.garmin_daily_extras`
   intensity_min_moderate INT64,
   intensity_min_vigorous INT64
 )
-OPTIONS(description="Garminin lisämittarit (virallinen API ei toimita; varattu yhteensopivuuden vuoksi).");
+OPTIONS(description="Garminin lisämittarit. Virallinen API täyttää: floors_ascended, floors_descended, intensity_min_moderate, intensity_min_vigorous, vo2max_running, vo2max_cycling (20.12.2026). Muut sarakkeet (training readiness/status, kilpailuennusteet ym.) eivät ole virallisessa API:ssa; varattu yhteensopivuuden vuoksi.");

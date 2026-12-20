@@ -88,7 +88,8 @@ class GarminClient:
         if self._token is None:
             self._get_token()
         url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
-        for attempt in range(retries + 1):
+        attempt, token_retried = 0, False
+        while True:
             time.sleep(REQUEST_DELAY_S)
             self.calls += 1
             st, body = _request(url, {"Authorization": f"Bearer {self._token}"})
@@ -101,15 +102,15 @@ class GarminClient:
                     raise GarminError(502, f"{path}: vastaus ei ollut JSONia")
             if st in (204, 404):
                 return None
-            if st == 401 and attempt == 0:          # kulkulupa vanhentui kesken ajon
+            if st == 401 and not token_retried:     # kulkulupa vanhentui kesken ajon (myös kun retries=0)
+                token_retried = True
                 self._get_token()
                 continue
-            if st == 429 or st >= 500:
-                if attempt < retries:
-                    time.sleep(60 * (attempt + 1))
-                    continue
+            if (st == 429 or st >= 500) and attempt < retries:
+                attempt += 1
+                time.sleep(60 * attempt)
+                continue
             raise GarminError(st, f"{path}: {body.decode('utf-8', 'replace')[:200]}")
-        return None
 
     # --- päivädata ---
     def user_summary(self, iso):
@@ -126,6 +127,41 @@ class GarminClient:
 
     def body_battery(self, iso):
         return self.get("/wellness-service/wellness/bodyBattery/reports/daily", {"startDate": iso, "endDate": iso})
+
+    # --- lisädata (20.12.2026): ei uusintoja (retries=0), virhe → synkka ohittaa rajapinnan loppuajon ajaksi ---
+    # aikavälit (alku–loppu, mukaan lukien)
+    def daily_summaries(self, start, end):
+        return self.get("/usersummary-service/v2/dailysummaries", {"startDate": start, "endDate": end}, retries=0)
+
+    def vo2max(self, start, end):
+        return self.get(f"/metrics-service/metrics/maxmet/daily/{start}/{end}", retries=0)
+
+    def weight(self, start, end):
+        return self.get(f"/weight-service/weight/range/{start}/{end}", {"includeAll": "true"}, retries=0)
+
+    def hydration(self, start, end):
+        return self.get(f"/usersummary-service/stats/hydration/daily/{start}/{end}", retries=0)
+
+    def wellness_activities(self, start, end):
+        return self.get(f"/wellnessactivity-service/activity/summary/range/{start}/{end}", retries=0)
+
+    # --- lisädata: päivä kerrallaan ---
+    def food_logs(self, iso):
+        return self.get(f"/nutrition-service/food/logs/{iso}", retries=0)
+
+    def fitness_age(self, iso):
+        return self.get(f"/fitnessage-service/fitnessage/v2/{iso}", retries=0)
+
+    def spo2_acclimation(self, iso):
+        return self.get(f"/wellness-service/wellness/daily/spo2acclimation/{iso}", retries=0)
+
+    def lifestyle_log(self, iso):
+        """KOKEILU: elämäntapakirjaukset (alkoholi, kofeiini ym.) eivät ole virallisella listalla. Osoite on sama,
+        jota Garmin Connect käyttää; jos virallinen avain ei kelpaa, synkka kirjaa sen lokiin ja jatkaa."""
+        return self.get(f"/lifestylelogging-service/dailyLog/{iso}", retries=0)
+
+    def heart_rate_zones(self):
+        return self.get("/biometric-service/heartRateZones/v2", retries=0)
 
     # --- harjoitukset ---
     def activities(self, start=0, limit=50, start_date=None, end_date=None):

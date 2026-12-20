@@ -7,8 +7,15 @@ kahdesti päivässä. Ei vaadi omaa tietokonetta päälle eikä Garmin-salasanaa
 - harjoitukset kierroksineen ja sekuntidatoineen (FIT-tiedostosta) + TSS juoksulle (NGP) ja pyöräilylle (NP)
 - päivän yhteenveto: leposyke, askeleet, stressin päiväsummat, Body Battery, valveillaolon hengitys, kalorit
 - uni ja unipisteet, HRV (yön keskiarvo + 5 min lukemat), syke 2 min välein, Body Battery -käyrä
+- VO2max (juoksu, pyöräily), nousseet ja laskeutuneet kerrokset, rasitusminuutit (`processed.garmin_daily_extras`)
+- punnitukset ja kehonkoostumus (`processed.garmin_weight`)
+- nesteytys, ruokakirjaukset, kuntoikä, SpO2-sopeutuminen, Garminin sykealueet ja muut vastaukset sellaisenaan
+  (`raw.garmin_api_json`, JSON-teksti; kaikki data on tallessa, vaikka kenttiä ei vielä ole purettu tauluiksi)
+- **kokeilu:** elämäntapakirjaukset (alkoholi ym.) – eivät ole virallisella listalla; synkan loki kertoo,
+  saatiinko ne (`lifestyle_log`). Jos eivät tule, vanha historia saadaan Garminin "Vie tietosi" -paketista.
 
-Ei saatavilla virallisesti: stressikäyrä pitkin päivää, ihon lämpötila, Garminin Training Readiness / Status.
+Ei saatavilla virallisesti: stressikäyrä pitkin päivää, ihon lämpötila, Garminin Training Readiness / Status,
+kilpailuennusteet ja ennätykset.
 
 Kulut: käytännössä 0 € (BigQueryn, Cloud Runin ja ajastuksen ilmaiskiintiöt riittävät). Aseta silti budjettihälytys.
 
@@ -44,6 +51,8 @@ BigQuery-konsolissa (Cloud Console → BigQuery):
 ```sql
 SELECT calendar_date, resting_hr, hrv, total_steps FROM processed.garmin_daily ORDER BY calendar_date DESC LIMIT 7;
 SELECT DATE(activity_id) pv, sport, name, ARRAY_LENGTH(laps) kierroksia FROM processed.sports ORDER BY activity_id DESC LIMIT 10;
+SELECT * FROM processed.garmin_daily_extras ORDER BY calendar_date DESC LIMIT 7;
+SELECT endpoint, COUNT(*) vastauksia, MAX(end_date) uusin FROM raw.garmin_api_json GROUP BY endpoint ORDER BY endpoint;
 ```
 
 ---
@@ -61,6 +70,7 @@ SELECT DATE(activity_id) pv, sport, name, ARRAY_LENGTH(laps) kierroksia FROM pro
 | Synkka pois | Cloud Console → Cloud Scheduler → garmin-sync → Pause; avaimen voi poistaa Garmin Connectissa |
 
 Historia haetaan erissä (60 pv / ajo, kaksi ajoa päivässä), joten 2 vuotta täyttyy noin viikossa.
+Lisädatan (VO2max, kerrokset, paino ym., 20.12.2026) historia täyttyy samalla tahdilla omana eränään.
 
 ## Tekninen
 

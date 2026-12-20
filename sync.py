@@ -6,7 +6,10 @@ Joka ajolla:
      päivädata, uni, HRV, syke, Body Battery, harjoitukset.
   2. Historiaa taaksepäin yksi erä (HISTORY_DAYS_PER_RUN, oletus 60 pv), kunnes HISTORY_START saavutetaan.
      Missä mennään, on tallessa taulussa raw.sync_state.
-  3. Jos uusia juoksuja tai pyöräilyjä tuli, TSS-taulut lasketaan uudelleen.
+  3. Lisädata (20.12.2026): VO2max, kerrokset, rasitusminuutit, paino, nesteytys, ruokakirjaukset, kuntoikä,
+     sykealueet ym. → garmin_daily_extras, garmin_weight ja raakana raw.garmin_api_json. Historia omalla
+     kursorillaan (extras_cursor), koska aiemmin haetut päivät eivät sisältäneet näitä.
+  4. Jos uusia juoksuja tai pyöräilyjä tuli, TSS-taulut lasketaan uudelleen.
 Kaksi yhtäaikaista ajoa ei sotke toisiaan: lukko sync_state-taulussa + harjoitukset lisätään vain kerran.
 
 Asetukset (ympäristömuuttujat):
@@ -20,6 +23,7 @@ Asetukset (ympäristömuuttujat):
 Käyttö:  python3 sync.py [--dry-run] [--day YYYY-MM-DD]
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -33,6 +37,9 @@ BIKE_SPORTS = {"cycling", "road_biking", "indoor_cycling", "gravel_cycling", "mo
                "commuting"}
 RECENT_OVERLAP_DAYS = 2          # tuoreita päiviä haetaan aina uudelleen (yön data valmistuu viiveellä)
 LOCK_MAX_AGE_H = 2               # tätä vanhempi lukko = kaatunut ajo, ohitetaan
+RANGE_CHUNK_DAYS = 28            # aikavälikutsujen enimmäispituus (Garmin ei kerro rajaa; varovainen arvo)
+UNAVAILABLE = (401, 403, 405)   # lisädatan rajapinta ei sallittu tällä avaimella (401 = myös uuden kulkuluvan jälkeen)
+EXTRAS_MAX_RETRY_RUNS = 3        # näin monta kertaa sama lisädatan historiaerä haetaan uudelleen, sitten eteenpäin
 
 
 def log(msg):
@@ -48,7 +55,7 @@ def daterange(a: date, b: date):
 
 def fetch_days(g, days):
     """Päivädata päivä kerrallaan → rivit tauluihin. Epäonnistuneet päivät listaan 'failed' (haetaan uudelleen)."""
-    out = {"daily": [], "sleep": [], "hr": [], "hrv": [], "bb": [], "failed": []}
+    out = {"daily": [], "sleep": [], "hr": [], "hrv": [], "bb": [], "extras": {}, "failed": []}
     for d in days:
         iso = d.isoformat()
         try:
@@ -63,6 +70,7 @@ def fetch_days(g, days):
         row = T.build_garmin_daily_row(d, summary, heart, hrv, bb)
         if T.has_daily_data(row):
             out["daily"].append(row)
+            out["extras"][iso] = T.summary_extras(summary)
         sr = T.build_sleep_row(d, sleep)
         if sr:
             out["sleep"].append(sr)
@@ -70,6 +78,92 @@ def fetch_days(g, days):
         out["hrv"] += T.epoch_hrv_rows(d, hrv)
         out["bb"] += T.epoch_bb_rows(d, bb)
     return out
+
+
+def chunks(a: date, b: date, n=RANGE_CHUNK_DAYS):
+    while a <= b:
+        e = min(b, a + timedelta(days=n - 1))
+        yield a, e
+        a = e + timedelta(days=1)
+
+
+def fetch_extras(g, start: date, end: date, recent: bool):
+    """Lisädata aikaväliltä. Jokainen vastaus talteen raakana; tunnetut kentät tauluihin.
+    Lisädata ei saa haitata perussynkkaa: kutsuissa ei uusintoja, ja rajapinta ohitetaan loppuajon ajaksi, jos avain
+    ei sitä salli (UNAVAILABLE, ei virhe) tai se antaa virheen (complete=False → historiaerä haetaan uudelleen).
+    recent=True: aikavälirajapinnat päivä kerrallaan (raakarivit eivät mene päällekkäin seuraavan ajon kanssa) sekä
+    kuntoikä, SpO2-sopeutuminen ja sykealueet. Historiassa aikavälit RANGE_CHUNK_DAYS kerrallaan."""
+    out = {"json": [], "extras": [], "weight": [], "weight_days": set(), "complete": True}
+    skip = set()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+    summaries, vo2 = {}, {}
+
+    def call(name, fn, a: date, b: date):
+        """→ vastaus tai None (ei dataa / ohitettu)."""
+        if name in skip:
+            return None
+        try:
+            v = fn()
+        except GarminError as e:
+            skip.add(name)
+            if e.status in UNAVAILABLE:
+                log(f"  {name}: ei käytettävissä tällä avaimella (HTTP {e.status}) – ohitetaan")
+            else:
+                out["complete"] = False
+                log(f"  {name} {a}: ✗ {e} – ohitetaan tämän ajon ajan")
+            return None
+        if v not in (None, [], {}):
+            out["json"].append({"endpoint": name, "start_date": a.isoformat(), "end_date": b.isoformat(),
+                                "body": json.dumps(v, ensure_ascii=False), "fetched_at": now})
+        return v
+
+    def parse(name, fn, v):
+        try:
+            return fn(v)
+        except Exception as e:   # odottamaton rakenne: raakavastaus on silti tallessa
+            log(f"  ⚠ {name}: purku epäonnistui ({type(e).__name__}: {e})")
+            return None
+
+    windows = [(d, d) for d in daterange(start, end)] if recent else list(chunks(start, end))
+    for a, b in windows:
+        s, e = a.isoformat(), b.isoformat()
+        summaries.update(parse("daily_summaries", T.extras_from_summaries,
+                               call("daily_summaries", lambda: g.daily_summaries(s, e), a, b)) or {})
+        vo2.update(parse("vo2max", T.vo2max_by_day, call("vo2max", lambda: g.vo2max(s, e), a, b)) or {})
+        v = call("weight", lambda: g.weight(s, e), a, b)
+        w = parse("weight", T.weight_rows, v) if v is not None else None
+        if w is not None:    # vain onnistunut vastaus korvaa välin punnitukset (tyhjä/404 ei pyyhi)
+            out["weight"] += w
+            out["weight_days"] |= set(daterange(a, b))
+        call("hydration", lambda: g.hydration(s, e), a, b)
+        call("wellness_activities", lambda: g.wellness_activities(s, e), a, b)
+    got_lifestyle = False
+    for d in daterange(start, end):
+        iso = d.isoformat()
+        call("food_logs", lambda: g.food_logs(iso), d, d)
+        if call("lifestyle_log", lambda: g.lifestyle_log(iso), d, d) in (None, [], {}):
+            skip.add("lifestyle_log")   # kokeilu: tyhjä/404 → ei kysytä joka päivältä
+        else:
+            got_lifestyle = True
+        if recent:
+            call("spo2_acclimation", lambda: g.spo2_acclimation(iso), d, d)
+    if recent:
+        log("  lifestyle_log: " + ("vastaus saatiin ✓ (elämäntapakirjaukset tallentuvat raakana)" if got_lifestyle
+                                   else "ei dataa (ei sallittu, tyhjä vastaus tai 404)"))
+        call("fitness_age", lambda: g.fitness_age(end.isoformat()), end, end)
+        call("heart_rate_zones", g.heart_rate_zones, end, end)
+    out["extras"] = T.merge_extras(summaries, vo2)
+    return out
+
+
+def store_extras(store, data) -> bool:
+    """Lisädatan tallennus; virhe ei kaada ajoa (perusdata on jo tallessa)."""
+    try:
+        store.extras(data)
+        return True
+    except Exception as e:
+        log(f"  ⚠ lisädatan tallennus epäonnistui: {type(e).__name__}: {e}")
+        return False
 
 
 def activity_date(a):
@@ -139,10 +233,21 @@ class Store:
             return
         S.merge_by_date(self.bq, S.GARMIN_DAILY(), data["daily"])
         S.merge_by_date(self.bq, S.SLEEP(), data["sleep"])
+        S.merge_fill_by_date(self.bq, S.EXTRAS(), T.merge_extras(data.get("extras") or {}))
         for key in ("hr", "hrv", "bb"):
             rows = data[key]
             days = {date.fromisoformat(r["calendar_date"]) for r in rows}
             S.replace_days(self.bq, S.t(S.RAW, S.EPOCH[key]), days, rows)
+
+    def extras(self, data):
+        S = self.S
+        if self.dry:
+            log(f"[dry-run] lisädata: {len(data['json'])} vastausta, {len(data['extras'])} päivää lisämittareita, "
+                f"{len(data['weight'])} punnitusta – ei tallenneta")
+            return
+        S.replace_json(self.bq, data["json"])
+        S.merge_fill_by_date(self.bq, S.EXTRAS(), data["extras"])
+        S.replace_days(self.bq, S.WEIGHT(), data["weight_days"], data["weight"])
 
     def activities(self, rows):
         if self.dry:
@@ -223,6 +328,29 @@ def run(args, bq, g, store: Store):
         set_state(bq, "retry_days", ",".join(sorted(d.isoformat() for d in failed)))
         if failed:
             log(f"  {len(failed)} päivää epäonnistui – haetaan seuraavalla ajolla")
+
+    # Lisädata vasta perussynkan ja TSS:n jälkeen (ei voi viivästyttää niitä)
+    log("Lisädata (VO2max, kerrokset, paino ym.)")
+    store_extras(store, fetch_extras(g, recent[0], recent[-1], recent=True))
+    if not args.day and per_run > 0:
+        # historia omalla kursorillaan (päivät, jotka haettiin ennen lisädatan käyttöönottoa 20.12.2026)
+        ec_s, _ = get_state(bq, "extras_cursor")
+        ec = date.fromisoformat(ec_s) if ec_s else recent[0]
+        if ec > hist_start:
+            e_start, e_end = max(hist_start, ec - timedelta(days=per_run)), ec - timedelta(days=1)
+            log(f"Lisädatan historia {e_start} … {e_end}")
+            edata = fetch_extras(g, e_start, e_end, recent=False)
+            ok = store_extras(store, edata) and edata["complete"]
+            tries_s, _ = get_state(bq, "extras_retry")
+            tries = int(tries_s or 0) + 1
+            if not args.dry_run:
+                if ok or tries >= EXTRAS_MAX_RETRY_RUNS:
+                    if not ok:
+                        log(f"  erä epäonnistui {tries} kertaa – siirrytään eteenpäin (raakavastaukset osittain)")
+                    set_state(bq, "extras_cursor", e_start.isoformat())
+                    set_state(bq, "extras_retry", "0")
+                else:
+                    set_state(bq, "extras_retry", str(tries))
 
 
 def main():

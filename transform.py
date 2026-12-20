@@ -317,3 +317,98 @@ def build_laps(fit_laps: List[dict], records: List[dict], sport: Optional[str]) 
             "trackpoints":            lap_tps,
         })
     return out
+
+
+# ---------------------------------------------------------------- lisädata (20.12.2026)
+# Vastausten rakenne ei ole Garminin dokumentaatiossa → puretaan varovasti (puuttuva kenttä = tyhjä), ja
+# kaikki vastaukset tallennetaan lisäksi sellaisenaan tauluun raw.garmin_api_json.
+
+EXTRA_COLS = ("floors_ascended", "floors_descended", "intensity_min_moderate", "intensity_min_vigorous",
+              "vo2max_running", "vo2max_cycling")
+
+
+def _iso_date(v) -> Optional[str]:
+    s = str(v or "")[:10]
+    try:
+        return date.fromisoformat(s).isoformat()
+    except ValueError:
+        return None
+
+
+def _items(resp) -> List[dict]:
+    """Lista tai {"data": [...]} / {"items": [...]} → lista dict-alkioita."""
+    if isinstance(resp, dict):
+        for k in ("data", "items", "dailySummaries"):
+            if isinstance(resp.get(k), list):
+                resp = resp[k]
+                break
+        else:
+            resp = [resp]
+    return [x for x in (resp or []) if isinstance(x, dict)] if isinstance(resp, list) else []
+
+
+def summary_extras(s: dict) -> dict:
+    """Päivän yhteenvedosta kerrokset ja rasitusminuutit (samat kentät kuin alkuperäisessä synkassa)."""
+    s = s or {}
+    return {"floors_ascended": safe_float(s.get("floorsAscended")),
+            "floors_descended": safe_float(s.get("floorsDescended")),
+            "intensity_min_moderate": safe_int(s.get("moderateIntensityMinutes")),
+            "intensity_min_vigorous": safe_int(s.get("vigorousIntensityMinutes"))}
+
+
+def extras_from_summaries(resp) -> Dict[str, dict]:
+    out = {}
+    for it in _items(resp):
+        d = _iso_date(it.get("calendarDate") or it.get("summaryDate"))
+        if d:
+            out[d] = summary_extras(it)
+    return out
+
+
+def vo2max_by_day(resp) -> Dict[str, dict]:
+    """maxmet: alkiot {"generic": {calendarDate, vo2MaxPreciseValue}, "cycling": {...}} → päivä: juoksu/pyöräily."""
+    out: Dict[str, dict] = {}
+    for it in _items(resp):
+        for key, col in (("generic", "vo2max_running"), ("cycling", "vo2max_cycling")):
+            m = it.get(key)
+            if not isinstance(m, dict):
+                continue
+            d = _iso_date(m.get("calendarDate") or it.get("calendarDate"))
+            v = safe_float(m.get("vo2MaxPreciseValue") or m.get("vo2MaxValue"))
+            if d and v:
+                out.setdefault(d, {})[col] = v
+    return out
+
+
+def merge_extras(*parts: Dict[str, dict]) -> List[dict]:
+    """Yhdistä päiväkohtaiset osat yhdeksi riviksi per päivä; tyhjät päivät pois."""
+    rows: Dict[str, dict] = {}
+    for p in parts:
+        for d, vals in (p or {}).items():
+            r = rows.setdefault(d, {"calendar_date": d})
+            for k, v in vals.items():
+                if v is not None:
+                    r[k] = v
+    return [r for _, r in sorted(rows.items()) if len(r) > 1]
+
+
+def weight_rows(resp) -> List[dict]:
+    """Punnitukset: grammat → kg; aika millisekunteina (UTC)."""
+    out = []
+    days = resp.get("dailyWeightSummaries") if isinstance(resp, dict) else None
+    for day in [x for x in (days or []) if isinstance(x, dict)]:
+        metrics = day.get("allWeightMetrics") or ([day["latestWeight"]] if day.get("latestWeight") else [])
+        for m in metrics:
+            g, ts = safe_float(m.get("weight")), m.get("timestampGMT")
+            cal = _iso_date(m.get("calendarDate") or day.get("summaryDate"))
+            if not g or not cal:
+                continue
+            kg = lambda v: round(v / 1000.0, 2) if safe_float(v) else None   # noqa: E731
+            at = (datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                  if isinstance(ts, (int, float)) else None)
+            out.append({"sample_pk": str(m.get("samplePk") or ts or cal), "calendar_date": cal, "measured_at": at,
+                        "weight_kg": round(g / 1000.0, 2), "bmi": safe_float(m.get("bmi")),
+                        "body_fat_pct": safe_float(m.get("bodyFat")), "body_water_pct": safe_float(m.get("bodyWater")),
+                        "bone_mass_kg": kg(m.get("boneMass")), "muscle_mass_kg": kg(m.get("muscleMass")),
+                        "source_type": m.get("sourceType")})
+    return out
